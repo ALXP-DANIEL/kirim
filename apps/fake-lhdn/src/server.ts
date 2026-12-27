@@ -91,7 +91,7 @@ export async function startFakeLhdn(options: FakeOptions) {
     dateTimeReceived: new Date(d.receivedAt).toISOString(),
     totalPayableAmount: d.total / 100,
     status: statusOf(d),
-    documentStatusReason: statusOf(d) === 'Invalid' ? `${d.problem!.errorCode}: ${d.problem!.error}` : null,
+    documentStatusReason: statusOf(d) === 'Invalid' ? d.problem!.error : null,
   })
 
   async function handle(req: IncomingMessage, res: ServerResponse) {

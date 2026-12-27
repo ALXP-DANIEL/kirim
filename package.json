@@ -9,11 +9,15 @@
     "node": ">=22"
   },
   "scripts": {
-    "check": "tsc --noEmit -p .",
+    "dev": "tsx apps/api/src/dev.ts",
+    "check": "tsc --noEmit -p . && npm run -s check -w @kirim/web",
+    "build": "npm run build -w @kirim/web",
     "test": "vitest run",
+    "test:screens": "playwright test",
     "demo": "tsx apps/api/src/demo.ts"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.1",
     "@types/node": "^26.6.12",
     "@types/pg": "^8.23.1",
     "embedded-postgres": "^18.7.0-beta.19",

@@ -1,10 +1,10 @@
 import { ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common'
 import { Db } from './db.ts'
-import { totals, type NewInvoice } from './invoice.ts'
+import { type Buyer, type NewInvoice, totals } from './invoice.ts'
 import { formatSen } from './money.ts'
 import { sha256 } from './secrets.ts'
 
-const FIELDS = 'id, number, status, net_sen, tax_sen, total_sen, lhdn_uuid, long_id, problem, created_at'
+const FIELDS = `id, number, status, net_sen, tax_sen, total_sen, lhdn_uuid, long_id, problem, created_at, body->'buyer'->>'name' as buyer_name`
 const view = (r: any) => ({
   id: r.id as string,
   number: r.number as string,
@@ -16,6 +16,7 @@ const view = (r: any) => ({
   longId: r.long_id as string | null,
   problem: r.problem as unknown,
   createdAt: r.created_at as Date,
+  buyerName: (r.buyer_name ?? r.body?.buyer?.name) as string,
 })
 
 @Injectable()
@@ -23,7 +24,7 @@ export class InvoicesService {
   constructor(@Inject(Db) private readonly db: Db) {}
 
   /** Saves the invoice and its job together. The same key twice gives the same invoice back. */
-  create(companyId: string, key: string, input: NewInvoice) {
+  create(companyId: string, key: string, input: NewInvoice, who: string) {
     const hash = sha256(JSON.stringify(input))
     const sum = totals(input.lines)
     return this.db.asCompany(companyId, async (tx) => {
@@ -55,29 +56,69 @@ export class InvoicesService {
         hash,
         id,
       ])
-      await tx.query("insert into invoice_events (company_id, invoice_id, what) values ($1, $2, 'created')", [companyId, id])
+      await tx.query("insert into invoice_events (company_id, invoice_id, what, who) values ($1, $2, 'created', $3)", [companyId, id, who])
       await tx.query('insert into jobs (company_id, invoice_id) values ($1, $2)', [companyId, id])
       return view(rows[0])
     })
   }
 
-  list(companyId: string) {
-    return this.db.asCompany(companyId, async (tx) =>
-      (await tx.query(`select ${FIELDS} from invoices order by created_at desc, id limit 100`)).rows.map(view),
-    )
+  /** Newest first, 50 at a time. "after" is the id of the last invoice already seen. */
+  list(companyId: string, f: { status?: string; search?: string; after?: string } = {}) {
+    return this.db.asCompany(companyId, async (tx) => {
+      const like = f.search ? `%${f.search.replace(/[\\%_]/g, '\\$&')}%` : null
+      const { rows } = await tx.query(
+        `select ${FIELDS} from invoices
+         where ($1::text is null or status = any (string_to_array($1, ',')))
+           and ($2::text is null or number ilike $2 or body->'buyer'->>'name' ilike $2)
+           and ($3::uuid is null or (created_at, number) < (select created_at, number from invoices where id = $3))
+         order by created_at desc, number desc limit 51`,
+        [f.status ?? null, like, f.after ?? null],
+      )
+      return { invoices: rows.slice(0, 50).map(view), more: rows.length > 50 }
+    })
+  }
+
+  /** This month in numbers, for the top of the list. */
+  summary(companyId: string) {
+    return this.db.asCompany(companyId, async (tx) => {
+      const { rows } = await tx.query(
+        `select count(*) filter (where status = 'valid')::int as valid,
+                coalesce(sum(total_sen) filter (where status = 'valid'), 0) as valid_sen,
+                count(*) filter (where status in ('queued', 'submitted'))::int as waiting,
+                count(*) filter (where status in ('invalid', 'rejected', 'needs_attention'))::int as problems
+         from invoices
+         where created_at >= date_trunc('month', now() at time zone 'Asia/Kuala_Lumpur') at time zone 'Asia/Kuala_Lumpur'`,
+      )
+      const r = rows[0]
+      return { valid: r.valid, validTotal: formatSen(BigInt(r.valid_sen)), waiting: r.waiting, problems: r.problems }
+    })
+  }
+
+  /** Buyers of earlier invoices, so nobody types an address twice. */
+  buyers(companyId: string): Promise<Buyer[]> {
+    return this.db.asCompany(companyId, async (tx) => {
+      const { rows } = await tx.query(
+        `select buyer from (
+           select distinct on (body->'buyer'->>'tin', body->'buyer'->>'idValue') body->'buyer' as buyer, created_at
+           from invoices where status = 'valid'
+           order by body->'buyer'->>'tin', body->'buyer'->>'idValue', created_at desc) b
+         order by created_at desc limit 100`,
+      )
+      return rows.map((r) => r.buyer)
+    })
   }
 
   get(companyId: string, id: string) {
     return this.db.asCompany(companyId, async (tx) => {
       const { rows } = await tx.query(`select ${FIELDS}, body from invoices where id = $1`, [id])
       if (!rows[0]) throw new NotFoundException('No such invoice')
-      const events = await tx.query('select what, detail, at from invoice_events where invoice_id = $1 order by id', [id])
+      const events = await tx.query('select what, detail, at, who from invoice_events where invoice_id = $1 order by id', [id])
       return { ...view(rows[0]), ...(rows[0].body as NewInvoice), history: events.rows }
     })
   }
 
   /** For an invoice that gave up. It goes on where it stopped, so it still asks LHDN before sending. */
-  retry(companyId: string, id: string) {
+  retry(companyId: string, id: string, who: string) {
     return this.db.asCompany(companyId, async (tx) => {
       const { rowCount } = await tx.query(
         `update invoices set problem = null, status = case when lhdn_uuid is null then 'queued' else 'submitted' end
@@ -85,7 +126,7 @@ export class InvoicesService {
         [id],
       )
       if (!rowCount) throw new ConflictException('Only an invoice that needs attention can be tried again')
-      await tx.query("insert into invoice_events (company_id, invoice_id, what) values ($1, $2, 'retry asked')", [companyId, id])
+      await tx.query("insert into invoice_events (company_id, invoice_id, what, who) values ($1, $2, 'retry asked', $3)", [companyId, id, who])
       await tx.query('insert into jobs (company_id, invoice_id) values ($1, $2)', [companyId, id])
     })
   }

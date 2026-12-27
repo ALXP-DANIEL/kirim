@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { INestApplication } from '@nestjs/common'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { createApi } from '../src/app.ts'
-import { sampleInvoice, type Stack, startStack } from '../src/dev-stack.ts'
+import { DEMO_PASSWORD, sampleInvoice, type Stack, startStack } from '../src/dev-stack.ts'
 import { Lhdn } from '../src/lhdn.ts'
 import { Worker, type WorkerOptions } from '../src/worker.ts'
 
@@ -164,7 +164,7 @@ describe('companies stay apart', () => {
   it('through the API', async () => {
     const inv = await create()
     expect((await call(`/invoices/${inv.id}`, { key: s.b.apiKey })).status).toBe(404)
-    expect((await call('/invoices', { key: s.b.apiKey })).body).toEqual([])
+    expect((await call('/invoices', { key: s.b.apiKey })).body.invoices).toEqual([])
     expect((await call('/invoices', { key: '' })).status).toBe(401)
     expect((await call('/invoices', { key: 'kirim_this_key_does_not_exist' })).status).toBe(401)
   })
@@ -180,6 +180,89 @@ describe('companies stay apart', () => {
   })
   it('history cannot be changed', async () => {
     await expect(s.db.asCompany(s.a.id, (tx) => tx.query('delete from invoice_events'))).rejects.toThrow(/permission denied/)
+  })
+})
+
+describe('people', () => {
+  const login = async (email: string, password = DEMO_PASSWORD) => call('/login', { key: '', body: { email, password } })
+  const session = async (email: string) => (await login(email)).body.token as string
+
+  it('log in, are known, and log out', async () => {
+    const key = await session(' Aina@Contoh.test ')
+    expect((await call('/me', { key })).body).toEqual({
+      name: 'Aina',
+      email: 'aina@contoh.test',
+      role: 'owner',
+      companyName: 'Warung Contoh Enterprise',
+    })
+    await call('/logout', { key, method: 'POST' })
+    expect((await call('/me', { key })).status).toBe(401)
+  })
+  it('get the same answer for a wrong email and a wrong password', async () => {
+    const [a, b] = [await login('badrul@contoh.test', 'wrong'), await login('nobody@contoh.test', 'wrong')]
+    expect(a.status).toBe(401)
+    expect(a.body).toEqual(b.body)
+  })
+  it('are locked out after 5 wrong tries, even with the right password', async () => {
+    for (let i = 0; i < 5; i++) expect((await login('chong@rekaan.test', 'wrong')).status).toBe(401)
+    expect((await login('chong@rekaan.test')).status).toBe(429)
+    await s.owner.query('delete from login_failures')
+    expect((await login('chong@rekaan.test')).status).toBe(200)
+  })
+  it('staff and API keys can make invoices but not manage the company', async () => {
+    const key = await session('badrul@contoh.test')
+    const inv = await call('/invoices', { key, body: sampleInvoice() })
+    expect((await call(`/invoices/${inv.body.id}`, { key })).body.history[0].who).toBe('Badrul')
+    for (const path of ['/company/team', '/company/keys']) {
+      expect((await call(path, { key })).status).toBe(403)
+      expect((await call(path)).status).toBe(403)
+    }
+  })
+  it('an owner adds and removes staff, and the removed one is out at once', async () => {
+    const key = await session('aina@contoh.test')
+    const person = { email: 'Devi@contoh.test', name: 'Devi', password: 'a-long-password' }
+    const { id } = (await call('/company/team', { key, body: person })).body
+    expect((await call('/company/team', { key, body: person })).status).toBe(409)
+    const devi = (await login('devi@contoh.test', person.password)).body.token
+    expect((await call('/me', { key: devi })).body.role).toBe('staff')
+    const other = await session('chong@rekaan.test')
+    expect((await call(`/company/team/${id}`, { key: other, method: 'DELETE' })).status).toBe(404)
+    expect((await call('/company/team', { key: other })).body).toHaveLength(1)
+    expect((await call(`/company/team/${id}`, { key, method: 'DELETE' })).status).toBe(204)
+    expect((await call('/me', { key: devi })).status).toBe(401)
+  })
+  it('API keys work until they are removed', async () => {
+    const key = await session('aina@contoh.test')
+    const made = (await call('/company/keys', { key, body: { label: 'till' } })).body.key
+    expect((await call('/invoices', { key: made })).status).toBe(200)
+    const { id } = (await call('/company/keys', { key })).body.find((k: any) => k.label === 'till')
+    await call(`/company/keys/${id}`, { key, method: 'DELETE' })
+    expect((await call('/invoices', { key: made })).status).toBe(401)
+  })
+  it('the app itself cannot read passwords', async () => {
+    for (const t of ['users', 'sessions', 'login_failures'])
+      await expect(s.db.pool.query(`select * from ${t}`)).rejects.toThrow(/permission denied/)
+    await expect(s.db.asCompany(s.a.id, (tx) => tx.query('select key_hash from api_keys'))).rejects.toThrow(/permission denied/)
+  })
+})
+
+describe('the list', () => {
+  it('goes through pages without gaps or repeats, and searches', async () => {
+    const key = s.b.apiKey
+    const odd = sampleInvoice()
+    odd.buyer.name = '100%_Rekaan'
+    await call('/invoices', { key, body: odd })
+    for (let i = 0; i < 60; i++) await call('/invoices', { key, body: sampleInvoice() })
+    const one = (await call('/invoices', { key })).body
+    const two = (await call(`/invoices?after=${one.invoices.at(-1).id}`, { key })).body
+    const all = [...one.invoices, ...two.invoices].map((i: any) => i.number)
+    expect([one.more, two.more]).toEqual([true, false])
+    expect(new Set(all).size).toBe(all.length)
+    expect(all).toEqual([...all].sort().reverse())
+    expect((await call('/invoices?search=%25_', { key })).body.invoices).toHaveLength(1)
+    expect((await call('/invoices?status=valid', { key })).body.invoices).toEqual([])
+    expect((await call('/invoices?status=nonsense', { key })).status).toBe(400)
+    expect((await call('/invoices/summary', { key })).body.waiting).toBeGreaterThan(60)
   })
 })
 

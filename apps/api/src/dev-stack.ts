@@ -10,7 +10,10 @@ import EmbeddedPostgres from 'embedded-postgres'
 import pg from 'pg'
 import { Db, migrate } from './db.ts'
 import type { NewInvoice, Supplier } from './invoice.ts'
-import { encrypt, sha256 } from './secrets.ts'
+import { encrypt, hashPassword, sha256 } from './secrets.ts'
+
+/** Only for the pretend people in the pretend companies. */
+export const DEMO_PASSWORD = 'nasi-lemak-ayam'
 
 const freePort = () =>
   new Promise<number>((ok) => {
@@ -86,8 +89,19 @@ export async function startStack(fake: Omit<FakeOptions, 'clients'> = {}) {
     await owner.query('insert into api_keys (key_hash, company_id) values ($1, $2)', [sha256(apiKey), id])
     return { id, apiKey }
   }
+  const addUser = async (companyId: string, role: 'owner' | 'staff', name: string, email: string) => {
+    const { rows } = await owner.query('insert into users (email, name, password_hash) values ($1, $2, $3) returning id', [
+      email,
+      name,
+      await hashPassword(DEMO_PASSWORD),
+    ])
+    await owner.query('insert into members (company_id, user_id, role) values ($1, $2, $3)', [companyId, rows[0].id, role])
+  }
   const a = await addCompany('Warung Contoh Enterprise', 'C10000000010', 'client-a', 'secret-a')
   const b = await addCompany('Bengkel Rekaan Sdn Bhd', 'C10000000099', 'client-b', 'secret-b')
+  await addUser(a.id, 'owner', 'Aina', 'aina@contoh.test')
+  await addUser(a.id, 'staff', 'Badrul', 'badrul@contoh.test')
+  await addUser(b.id, 'owner', 'Chong', 'chong@rekaan.test')
   const db = new Db(`postgres://kirim_app:${password}@127.0.0.1:${port}/postgres`)
   return {
     a,

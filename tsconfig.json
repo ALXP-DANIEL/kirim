@@ -5,5 +5,5 @@
     "experimentalDecorators": true, "allowImportingTsExtensions": true, "noEmit": true,
     "types": ["node"]
   },
-  "include": ["apps/*/src", "apps/*/test", "vitest.config.ts"]
+  "include": ["apps/*/src", "apps/*/test", "vitest.config.ts", "playwright.config.ts"]
 }

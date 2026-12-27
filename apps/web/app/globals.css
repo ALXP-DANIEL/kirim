@@ -1,0 +1,52 @@
+@import 'tailwindcss';
+
+@theme inline {
+  --font-sans: var(--font-body), system-ui, sans-serif;
+  --color-canvas: var(--canvas);
+  --color-paper: var(--paper);
+  --color-ink: var(--ink);
+  --color-soft: var(--soft);
+  --color-rule: var(--rule);
+  --color-brand: var(--brand);
+  --color-on-brand: var(--on-brand);
+  --color-good: var(--good);
+  --color-wait: var(--wait);
+  --color-bad: var(--bad);
+}
+:root {
+  color-scheme: light dark;
+  --canvas: light-dark(#eceff3, #10141c);
+  --paper: light-dark(#ffffff, #181e29);
+  --ink: light-dark(#131a2a, #e8ecf4);
+  --soft: light-dark(#566079, #98a3ba);
+  --rule: light-dark(#d5dbe5, #2b3446);
+  --brand: light-dark(#2b3fbf, #93a3ff);
+  --on-brand: light-dark(#ffffff, #10141c);
+  --good: light-dark(#0a6b47, #5fd3a1);
+  --wait: light-dark(#8a5300, #f0b65a);
+  --bad: light-dark(#b3261e, #ff9a90);
+}
+body { background: var(--canvas); color: var(--ink); }
+:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+button:not(:disabled) { cursor: pointer; }
+
+@layer components {
+  .field { @apply w-full rounded-md border border-rule bg-paper px-3 py-2 text-base sm:text-sm; }
+  .field[aria-invalid='true'] { @apply border-bad; }
+  .btn, .btn-main, .btn-quiet { @apply inline-flex min-h-10 items-center justify-center rounded-md px-4 text-sm font-semibold disabled:opacity-60; }
+  .btn-main { @apply bg-brand text-on-brand hover:opacity-90; }
+  .btn-quiet { @apply border border-rule bg-paper hover:border-soft; }
+  .sheet { @apply rounded-lg border border-rule bg-paper; }
+}
+
+/* the answer from LHDN lands on the invoice like a rubber stamp */
+.stamp { border: 3px double currentColor; transform: rotate(-4deg); }
+@media (prefers-reduced-motion: no-preference) {
+  .stamp { animation: land 0.35s cubic-bezier(0.2, 0.9, 0.3, 1.2) both; }
+  @keyframes land { from { transform: rotate(3deg) scale(1.7); opacity: 0; } }
+}
+@media print {
+  .no-print { display: none !important; }
+  body { background: #fff; }
+  .sheet { border: 0; }
+}
