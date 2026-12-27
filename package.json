@@ -16,7 +16,8 @@
     "test:screens": "playwright test",
     "demo": "tsx apps/api/src/demo.ts",
     "load": "tsx apps/api/src/load.ts",
-    "dev:vercel": "tsx apps/api/src/dev-vercel.ts"
+    "dev:vercel": "tsx apps/api/src/dev-vercel.ts",
+    "lhdn:check": "tsx apps/api/src/check-sandbox.ts"
   },
   "devDependencies": {
     "@playwright/test": "^1.66.1",
