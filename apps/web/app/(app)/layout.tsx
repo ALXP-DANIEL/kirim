@@ -19,6 +19,11 @@ export default async function Layout({ children }: { children: React.ReactNode }
           </div>
         </div>
       </header>
+      {me.demoUntil && (
+        <p className="no-print border-b border-rule px-4 py-2 text-center text-sm text-soft">
+          Demo with a pretend LHDN. Nothing here is a real invoice, so please type nothing private.
+        </p>
+      )}
       <main className="mx-auto max-w-5xl px-4 py-6">{children}</main>
     </>
   )

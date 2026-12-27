@@ -5,7 +5,14 @@
   "type": "module",
   "exports": {
     "./invoice": "./src/invoice.ts",
-    "./money": "./src/money.ts"
+    "./money": "./src/money.ts",
+    "./app": "./src/app.ts",
+    "./db": "./src/db.ts",
+    "./demo-company": "./src/demo-company.ts",
+    "./lhdn": "./src/lhdn.ts",
+    "./lhdn-store": "./src/lhdn-store.ts",
+    "./worker": "./src/worker.ts",
+    "./demo-buyers": "./src/demo-buyers.ts"
   },
   "dependencies": {
     "@kirim/fake-lhdn": "^0.1.0",

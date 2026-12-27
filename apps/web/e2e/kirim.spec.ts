@@ -107,6 +107,22 @@ test('the owner manages the company, staff cannot', async ({ page }) => {
   await expect(page).toHaveURL(/\/$/)
 })
 
+test('a visitor starts a demo and sees a lost reply being found', async ({ page }) => {
+  await page.goto('/login')
+  await shot(page, 'start')
+  await page.getByRole('button', { name: 'Try the demo' }).click()
+  await expect(page.getByText('Demo with a pretend LHDN')).toBeVisible()
+  await expect(page.getByRole('link', { name: /INV/ })).toHaveCount(3)
+  await page.getByRole('link', { name: 'New invoice' }).click()
+  await page.getByLabel('Earlier buyers').selectOption({ label: 'Demo: LHDN loses the reply' })
+  await page.getByLabel('Description').fill('Kuih')
+  await page.getByLabel('Price (RM)').fill('5')
+  await page.getByRole('button', { name: 'Send to LHDN' }).click()
+  await expect(page.getByText('LHDN already had it, so not sent twice')).toBeVisible({ timeout: 20_000 })
+  await expect(page.getByRole('status')).toHaveText('Valid', { timeout: 15_000 })
+  await fits(page)
+})
+
 test('another company cannot open the invoice', async ({ page }) => {
   await login(page)
   await page.getByRole('link', { name: /Pembeli Tersilap/ }).click()

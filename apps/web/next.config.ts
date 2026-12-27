@@ -1,7 +1,10 @@
+import { fileURLToPath } from 'node:url'
 import type { NextConfig } from 'next'
 
 export default {
-  transpilePackages: ['@kirim/api'],
+  transpilePackages: ['@kirim/api', '@kirim/fake-lhdn'],
+  serverExternalPackages: ['@nestjs/common', '@nestjs/core', '@nestjs/platform-express', 'pg', 'reflect-metadata'],
+  outputFileTracingRoot: fileURLToPath(new URL('../..', import.meta.url)),
   poweredByHeader: false,
   headers: async () => [
     {

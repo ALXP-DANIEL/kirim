@@ -9,7 +9,7 @@ import { Worker } from './worker.ts'
 
 const port = process.env.PORT ?? '3100'
 const s = await startStack({ validateMs: 2500, searchDelayMs: 1000 })
-const api = await createApi(s.db)
+const api = await createApi(s.db, { demoKey: s.secretKey })
 await api.listen(0, '127.0.0.1')
 const worker = new Worker(s.db, new Lhdn(s.lhdn.url), { secretKey: s.secretKey, pollMs: 1500, retryMs: 1500 }).start()
 

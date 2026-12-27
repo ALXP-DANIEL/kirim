@@ -8,9 +8,11 @@ import {
   Delete,
   type ExecutionContext,
   ForbiddenException,
+  NotFoundException,
   Get,
   Headers,
   HttpCode,
+  HttpException,
   Inject,
   Injectable,
   Module,
@@ -25,9 +27,18 @@ import {
 import { NestFactory, Reflector } from '@nestjs/core'
 import { z } from 'zod'
 import { Db } from './db.ts'
+import { startDemo } from './demo-company.ts'
 import { NewInvoice } from './invoice.ts'
 import { InvoicesService } from './invoices.service.ts'
 import { type Caller, PeopleService } from './people.service.ts'
+
+export interface ApiOptions {
+  /** set to let anybody start a demo company */
+  demoKey?: Buffer
+  /** the screens show this to tell us the address of the visitor. Nobody else is believed. */
+  internalKey?: string
+}
+const Ip = createParamDecorator((_: unknown, ctx: ExecutionContext): string => ctx.switchToHttp().getRequest().visitorIp)
 
 const OwnerOnly = () => SetMetadata('ownerOnly', true)
 const Me = createParamDecorator((_: unknown, ctx: ExecutionContext): Caller => ctx.switchToHttp().getRequest().caller)
@@ -80,13 +91,26 @@ const NewKey = z.object({ label: z.string().trim().min(1).max(50) })
 
 @Controller()
 class LoginController {
-  constructor(@Inject(PeopleService) private readonly people: PeopleService) {}
+  constructor(
+    @Inject(PeopleService) private readonly people: PeopleService,
+    @Inject(InvoicesService) private readonly invoices: InvoicesService,
+    @Inject(Db) private readonly db: Db,
+    @Inject('options') private readonly options: ApiOptions,
+  ) {}
+
+  @Post('demo')
+  async demo(@Ip() ip: string) {
+    if (!this.options.demoKey) throw new NotFoundException()
+    const made = await startDemo(this.db, this.invoices, this.options.demoKey, ip)
+    if (!made) throw new HttpException('Many people are trying the demo. Please come back in an hour.', 429)
+    return made
+  }
 
   @Post('login')
   @HttpCode(200)
-  login(@Body() body: unknown) {
+  login(@Body() body: unknown, @Ip() ip: string) {
     const { email, password } = check(Login, body)
-    return this.people.login(email, password)
+    return this.people.login(email, password, ip)
   }
 
   @Post('logout')
@@ -99,7 +123,7 @@ class LoginController {
   @Get('me')
   @UseGuards(CallerGuard)
   me(@Me() me: Caller) {
-    return { name: me.name, email: me.email, role: me.role, companyName: me.companyName }
+    return { name: me.name, email: me.email, role: me.role, companyName: me.companyName, demoUntil: me.demoUntil ?? null }
   }
 }
 
@@ -183,11 +207,24 @@ class CompanyController {
   }
 }
 
-export async function createApi(db: Db) {
+export async function createApi(db: Db, options: ApiOptions = {}) {
   @Module({
     controllers: [LoginController, InvoicesController, CompanyController],
-    providers: [{ provide: Db, useValue: db }, InvoicesService, PeopleService, CallerGuard],
+    providers: [
+      { provide: Db, useValue: db },
+      { provide: 'options', useValue: options },
+      InvoicesService,
+      PeopleService,
+      CallerGuard,
+    ],
   })
   class AppModule {}
-  return NestFactory.create(AppModule, { logger: ['error', 'warn'] })
+  const app = await NestFactory.create(AppModule, { logger: ['error', 'warn'] })
+  app.use((req: any, _: unknown, next: () => void) => {
+    const trusted = options.internalKey && req.headers['x-kirim-key'] === options.internalKey
+    // x-real-ip is written by Vercel itself, a visitor cannot choose it there
+    req.visitorIp = String((trusted && req.headers['x-kirim-ip']) || req.headers['x-real-ip'] || req.socket?.remoteAddress || '')
+    next()
+  })
+  return app
 }

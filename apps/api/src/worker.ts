@@ -102,9 +102,23 @@ export class Worker {
     }
   }
 
+  /**
+   * For a host without a program that always runs (Vercel): works for a while after a request, then stops.
+   * If it is cut off halfway, the next request picks the job up, the same as after a crash.
+   */
+  async drain(forMs: number) {
+    const end = Date.now() + forMs
+    while (Date.now() < end) {
+      if (await this.once()) continue
+      const wait = (await this.db.pool.query('select kr_next_job_ms() as ms')).rows[0].ms
+      if (wait === null || Date.now() + wait > end) return
+      await new Promise((ok) => setTimeout(ok, Math.max(50, wait)))
+    }
+  }
+
   /** Does one step of one invoice. False when there is nothing to do. */
   async once(): Promise<boolean> {
-    const { rows } = await this.db.pool.query<Job>("select * from claim_job($1 * interval '1 millisecond')", [
+    const { rows } = await this.db.pool.query<Job>("select * from kr_claim_job($1 * interval '1 millisecond')", [
       this.o.leaseMs,
     ])
     const job = rows[0]
@@ -125,7 +139,7 @@ export class Worker {
     const inv = await this.db.asCompany(job.company_id, async (tx) => {
       const r = await tx.query<Row>(
         `select i.*, c.supplier, c.lhdn_client_id, c.lhdn_secret
-         from invoices i join companies c on c.id = i.company_id where i.id = $1`,
+         from kr_invoices i join kr_companies c on c.id = i.company_id where i.id = $1`,
         [job.invoice_id],
       )
       return r.rows[0]!
@@ -145,7 +159,7 @@ export class Worker {
     // An uncertain invoice is sent again byte for byte: then LHDN itself can spot a double.
     const payload = inv.sent_at ? inv.payload! : toUbl(inv.number, inv.supplier, inv.body, new Date())
     await this.save(job, async (tx) => {
-      await tx.query('update invoices set payload = $2, sent_at = coalesce(sent_at, now()), lookups = 0 where id = $1', [
+      await tx.query('update kr_invoices set payload = $2, sent_at = coalesce(sent_at, now()), lookups = 0 where id = $1', [
         inv.id,
         payload,
       ])
@@ -161,7 +175,7 @@ export class Worker {
           return this.finish(tx, job, 'rejected', r.problem)
         case 'not-sent':
           // LHDN surely does not have THIS try. An older uncertain try stays uncertain.
-          if (!inv.sent_at) await tx.query('update invoices set payload = null, sent_at = null where id = $1', [inv.id])
+          if (!inv.sent_at) await tx.query('update kr_invoices set payload = null, sent_at = null where id = $1', [inv.id])
           return this.later(tx, job, `not sent: ${r.why}`, r.waitMs)
         case 'already-there':
         case 'unknown':
@@ -177,7 +191,7 @@ export class Worker {
         await this.event(tx, job, 'found at LHDN, not sending again')
         return this.accepted(tx, job, doc.uuid, doc.submissionUid)
       }
-      await tx.query('update invoices set lookups = lookups + 1 where id = $1', [inv.id])
+      await tx.query('update kr_invoices set lookups = lookups + 1 where id = $1', [inv.id])
       await this.later(tx, job, 'not found at LHDN yet')
     })
   }
@@ -186,7 +200,7 @@ export class Worker {
     const doc = await this.lhdn.status(login, inv.submission_uid!, inv.lhdn_uuid!)
     await this.save(job, async (tx) => {
       if (doc?.status === 'Valid') {
-        await tx.query('update invoices set long_id = $2, validated_at = coalesce($3, now()) where id = $1', [
+        await tx.query('update kr_invoices set long_id = $2, validated_at = coalesce($3, now()) where id = $1', [
           inv.id,
           doc.longId,
           doc.dateTimeValidated,
@@ -195,7 +209,7 @@ export class Worker {
       }
       if (doc?.status === 'Invalid') return this.finish(tx, job, 'invalid', { error: doc.documentStatusReason })
       if (doc?.status === 'Cancelled') return this.finish(tx, job, 'cancelled')
-      await tx.query('update jobs set attempts = 0 where invoice_id = $1', [job.invoice_id]) // waiting is not failing
+      await tx.query('update kr_jobs set attempts = 0 where invoice_id = $1', [job.invoice_id]) // waiting is not failing
       await this.reschedule(tx, job, this.o.pollMs)
     })
   }
@@ -207,7 +221,7 @@ export class Worker {
     await this.save(job, async (tx) => {
       if (!refused) return this.finish(tx, job, 'cancelled')
       await this.event(tx, job, 'could not cancel', { error: refused })
-      await tx.query('update invoices set cancel_reason = null where id = $1', [inv.id])
+      await tx.query('update kr_invoices set cancel_reason = null where id = $1', [inv.id])
       return this.finish(tx, job, 'valid', { error: refused })
     })
   }
@@ -216,7 +230,7 @@ export class Worker {
 
   private save(job: Job, work: (tx: Tx) => Promise<unknown>) {
     return this.db.asCompany(job.company_id, async (tx) => {
-      const mine = await tx.query('select 1 from jobs where invoice_id = $1 and lock_token = $2 for update', [
+      const mine = await tx.query('select 1 from kr_jobs where invoice_id = $1 and lock_token = $2 for update', [
         job.invoice_id,
         job.lock_token,
       ])
@@ -226,7 +240,7 @@ export class Worker {
   }
 
   private event(tx: Tx, job: Job, what: string, detail?: unknown) {
-    return tx.query('insert into invoice_events (company_id, invoice_id, what, detail) values ($1, $2, $3, $4)', [
+    return tx.query('insert into kr_invoice_events (company_id, invoice_id, what, detail) values ($1, $2, $3, $4)', [
       job.company_id,
       job.invoice_id,
       what,
@@ -235,24 +249,24 @@ export class Worker {
   }
 
   private async accepted(tx: Tx, job: Job, uuid: LhdnDoc['uuid'], submissionUid: string) {
-    await tx.query("update invoices set status = 'submitted', lhdn_uuid = $2, submission_uid = $3 where id = $1", [
+    await tx.query("update kr_invoices set status = 'submitted', lhdn_uuid = $2, submission_uid = $3 where id = $1", [
       job.invoice_id,
       uuid,
       submissionUid,
     ])
-    await tx.query('update jobs set attempts = 0 where invoice_id = $1', [job.invoice_id])
+    await tx.query('update kr_jobs set attempts = 0 where invoice_id = $1', [job.invoice_id])
     await this.event(tx, job, 'submitted', { uuid })
     await this.reschedule(tx, job, this.o.pollMs)
   }
 
   private async finish(tx: Tx, job: Job, status: string, problem?: unknown) {
-    await tx.query('update invoices set status = $2, problem = $3 where id = $1', [
+    await tx.query('update kr_invoices set status = $2, problem = $3 where id = $1', [
       job.invoice_id,
       status,
       problem === undefined ? null : JSON.stringify(problem),
     ])
     await this.event(tx, job, status, problem)
-    await tx.query('delete from jobs where invoice_id = $1', [job.invoice_id])
+    await tx.query('delete from kr_jobs where invoice_id = $1', [job.invoice_id])
   }
 
   private async later(tx: Tx, job: Job, why: string, waitMs?: number) {
@@ -265,7 +279,7 @@ export class Worker {
 
   private reschedule(tx: Tx, job: Job, ms: number) {
     return tx.query(
-      `update jobs set run_at = now() + $2 * interval '1 millisecond', lock_token = null, locked_until = null
+      `update kr_jobs set run_at = now() + $2 * interval '1 millisecond', lock_token = null, locked_until = null
        where invoice_id = $1`,
       [job.invoice_id, Math.round(ms)],
     )

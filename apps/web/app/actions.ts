@@ -16,16 +16,28 @@ const failed = (e: unknown): Result => {
   throw e // redirects travel as errors too
 }
 
+const remember = async (token: string) =>
+  (await cookies()).set(COOKIE, token, {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: process.env.NODE_ENV === 'production',
+    path: '/',
+    maxAge: 7 * 86400,
+  })
+
+export async function startDemo(_: Result): Promise<Result> {
+  try {
+    await remember((await api<{ token: string }>('/demo', { method: 'POST' })).token)
+  } catch (e) {
+    return failed(e)
+  }
+  redirect('/')
+}
+
 export async function login(_: Result, form: FormData): Promise<Result> {
   try {
     const { token } = await api<{ token: string }>('/login', { body: { email: form.get('email'), password: form.get('password') } })
-    ;(await cookies()).set(COOKIE, token, {
-      httpOnly: true,
-      sameSite: 'lax',
-      secure: process.env.NODE_ENV === 'production',
-      path: '/',
-      maxAge: 7 * 86400,
-    })
+    await remember(token)
   } catch (e) {
     return failed(e)
   }

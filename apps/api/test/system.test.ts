@@ -4,6 +4,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { createApi } from '../src/app.ts'
 import { DEMO_PASSWORD, sampleInvoice, type Stack, startStack } from '../src/dev-stack.ts'
 import { Lhdn } from '../src/lhdn.ts'
+import { migrate } from '../src/migrate.ts'
 import { Worker, type WorkerOptions } from '../src/worker.ts'
 
 let s: Stack
@@ -13,7 +14,7 @@ let workers: Worker[] = []
 
 beforeAll(async () => {
   s = await startStack({ validateMs: 40, searchDelayMs: 40 })
-  api = await createApi(s.db)
+  api = await createApi(s.db, { demoKey: s.secretKey })
   await api.listen(0, '127.0.0.1')
   base = await api.getUrl()
 })
@@ -22,7 +23,7 @@ afterAll(async () => {
   await s?.stop()
 })
 beforeEach(async () => {
-  await s.owner.query('delete from jobs') // work left over by the test before
+  await s.owner.query('delete from kr_jobs') // work left over by the test before
   s.lhdn.docs.length = 0
 })
 afterEach(async () => {
@@ -170,16 +171,16 @@ describe('companies stay apart', () => {
   })
   it('in the database, even when the code forgets', async () => {
     await create()
-    expect((await s.db.pool.query('select * from invoices')).rowCount).toBe(0)
-    const rows = await s.db.asCompany(s.b.id, (tx) => tx.query('select * from invoices'))
+    expect((await s.db.pool.query('select * from kr_invoices')).rowCount).toBe(0)
+    const rows = await s.db.asCompany(s.b.id, (tx) => tx.query('select * from kr_invoices'))
     expect(rows.rowCount).toBe(0)
     await expect(
-      s.db.asCompany(s.b.id, (tx) => tx.query("insert into jobs (invoice_id, company_id) values (gen_random_uuid(), $1)", [s.a.id])),
+      s.db.asCompany(s.b.id, (tx) => tx.query("insert into kr_jobs (invoice_id, company_id) values (gen_random_uuid(), $1)", [s.a.id])),
     ).rejects.toThrow(/row-level security/)
-    await expect(s.db.pool.query('select * from api_keys')).rejects.toThrow(/permission denied/)
+    await expect(s.db.pool.query('select * from kr_api_keys')).rejects.toThrow(/permission denied/)
   })
   it('history cannot be changed', async () => {
-    await expect(s.db.asCompany(s.a.id, (tx) => tx.query('delete from invoice_events'))).rejects.toThrow(/permission denied/)
+    await expect(s.db.asCompany(s.a.id, (tx) => tx.query('delete from kr_invoice_events'))).rejects.toThrow(/permission denied/)
   })
 })
 
@@ -212,7 +213,7 @@ describe('cancelling', () => {
   })
   it('is too late after 72 hours', async () => {
     const inv = await valid()
-    await s.owner.query("update invoices set validated_at = now() - interval '73 hours' where id = $1", [inv.id])
+    await s.owner.query("update kr_invoices set validated_at = now() - interval '73 hours' where id = $1", [inv.id])
     expect((await cancel(inv.id)).status).toBe(409)
   })
 })
@@ -228,6 +229,7 @@ describe('people', () => {
       email: 'aina@contoh.test',
       role: 'owner',
       companyName: 'Warung Contoh Enterprise',
+      demoUntil: null,
     })
     await call('/logout', { key, method: 'POST' })
     expect((await call('/me', { key })).status).toBe(401)
@@ -240,7 +242,7 @@ describe('people', () => {
   it('are locked out after 5 wrong tries, even with the right password', async () => {
     for (let i = 0; i < 5; i++) expect((await login('chong@rekaan.test', 'wrong')).status).toBe(401)
     expect((await login('chong@rekaan.test')).status).toBe(429)
-    await s.owner.query('delete from login_failures')
+    await s.owner.query('delete from kr_login_failures')
     expect((await login('chong@rekaan.test')).status).toBe(200)
   })
   it('staff and API keys can make invoices but not manage the company', async () => {
@@ -264,6 +266,7 @@ describe('people', () => {
     expect((await call('/company/team', { key: other })).body).toHaveLength(1)
     expect((await call(`/company/team/${id}`, { key, method: 'DELETE' })).status).toBe(204)
     expect((await call('/me', { key: devi })).status).toBe(401)
+    expect((await call('/company/team', { key, body: person })).status).toBe(201) // the email is free again
   })
   it('API keys work until they are removed', async () => {
     const key = await session('aina@contoh.test')
@@ -274,9 +277,63 @@ describe('people', () => {
     expect((await call('/invoices', { key: made })).status).toBe(401)
   })
   it('the app itself cannot read passwords', async () => {
-    for (const t of ['users', 'sessions', 'login_failures'])
+    for (const t of ['kr_users', 'kr_sessions', 'kr_login_failures'])
       await expect(s.db.pool.query(`select * from ${t}`)).rejects.toThrow(/permission denied/)
-    await expect(s.db.asCompany(s.a.id, (tx) => tx.query('select key_hash from api_keys'))).rejects.toThrow(/permission denied/)
+    await expect(s.db.asCompany(s.a.id, (tx) => tx.query('select key_hash from kr_api_keys'))).rejects.toThrow(/permission denied/)
+  })
+})
+
+describe('the public demo', () => {
+  const start = async () => (await call('/demo', { key: '', method: 'POST' })).body.token as string
+  afterEach(() => s.owner.query('delete from kr_demo_starts'))
+
+  it('gives every visitor their own company, which works', async () => {
+    const [one, two] = [await start(), await start()]
+    expect((await call('/me', { key: one })).body).toMatchObject({ role: 'owner', demoUntil: expect.any(String) })
+    const mine = (await call('/invoices', { key: one })).body.invoices
+    expect(mine).toHaveLength(3)
+    expect((await call(`/invoices/${mine[0].id}`, { key: two })).status).toBe(404)
+    await makeWorker().drain(3000) // the way it runs on Vercel
+    const after = (await call('/invoices', { key: one })).body.invoices.map((i: any) => i.status)
+    expect(after).toEqual(['valid', 'invalid', 'valid'])
+  })
+  it('a buyer with L loses the reply, and still gets one invoice', async () => {
+    const key = await start()
+    const i = sampleInvoice()
+    const { id, number } = (await call('/invoices', { key, body: { ...i, buyer: { ...i.buyer, tin: 'L20000000030' } } })).body
+    await makeWorker().drain(3000)
+    const done = (await call(`/invoices/${id}`, { key })).body
+    expect(done.status).toBe('valid')
+    expect(done.history.map((h: any) => h.what)).toContain('found at LHDN, not sending again')
+    expect(atLhdn(number).filter((d) => d.issuerTin !== 'C10000000010')).toHaveLength(1)
+  })
+  it('stops one visitor after 10 starts an hour', async () => {
+    for (let i = 0; i < 10; i++) expect(await start()).toBeTruthy()
+    expect((await call('/demo', { key: '', method: 'POST' })).status).toBe(429)
+  })
+  it('cleans up after a day, and leaves real companies alone', async () => {
+    const key = await start()
+    const count = async () => Number((await s.owner.query('select count(*) from kr_companies')).rows[0].count)
+    await s.owner.query("update kr_companies set demo_until = now() - interval '1 minute' where demo_until is not null")
+    expect(await count()).toBeGreaterThan(2)
+    await s.db.pool.query('select kr_end_demos()')
+    expect(await count()).toBe(2)
+    expect((await call('/me', { key })).status).toBe(401)
+    expect((await s.owner.query("select 1 from kr_users where email like '%@demo.invalid'")).rowCount).toBe(0)
+  })
+  it('on Supabase, its public roles get nothing', async () => {
+    for (const r of ['anon', 'authenticated']) {
+      await s.owner.query(`create role ${r}`)
+      await s.owner.query(`grant all on all tables in schema public to ${r}; grant execute on all functions in schema public to ${r}`)
+    }
+    await migrate(s.ownerUrl)
+    const { rows } = await s.owner.query(
+      `select count(*) filter (where has_table_privilege('anon', c.oid, 'select,insert,update,delete'))::int as open from pg_class c
+       where relname like 'kr\\_%' and relkind = 'r'
+       union all select count(*) filter (where has_function_privilege('anon', p.oid, 'execute'))::int from pg_proc p where proname like 'kr\\_%'`,
+    )
+    expect(rows.map((x) => x.open)).toEqual([0, 0])
+    expect((await call('/invoices')).status).toBe(200) // and Kirim itself still works
   })
 })
 

@@ -12,7 +12,7 @@ export default defineConfig({
   ],
   // the real thing: built screens, real PostgreSQL, fake LHDN. Run "npm run build" first
   webServer: {
-    command: 'npx tsx apps/api/src/dev.ts',
+    command: `npx tsx apps/api/src/${process.env.LIKE_VERCEL ? 'dev-vercel' : 'dev'}.ts`,
     env: { PORT: String(port), KIRIM_WEB: 'start' },
     url: `http://localhost:${port}/login`,
     timeout: 60_000,

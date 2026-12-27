@@ -1,6 +1,6 @@
 // A stand-in for LHDN's MyInvois, with the same paths, limits and habits as the public docs.
 // It can also misbehave on purpose. Losing a reply after saving the invoice is the nasty one.
-import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 
@@ -10,7 +10,19 @@ export type Fault =
   | 'silence-after-saving' // saved, then the line goes dead
   | 'too-many-requests' //    429
 
-interface Doc {
+export interface FakeClient {
+  secret: string
+  tin: string
+}
+/** Where the invoices are kept: in memory, or in a database when nothing stays in memory. */
+export interface Store {
+  add(docs: Doc[], print: string): Promise<void>
+  seenAt(print: string): Promise<number | undefined>
+  of(owner: string): Promise<Doc[]>
+  cancel(uuid: string): Promise<void>
+}
+
+export interface Doc {
   uuid: string
   submissionUid: string
   longId: string
@@ -31,7 +43,9 @@ export interface FakeOptions {
   cancelWindowMs?: number
   searchDelayMs?: number
   tokenSeconds?: number
-  clients: Record<string, { secret: string; tin: string }>
+  clients: (id: string) => FakeClient | undefined
+  tokenKey?: Buffer
+  store?: Store
 }
 
 const failure = (code: string, error: string, inner?: unknown) => ({
@@ -50,6 +64,11 @@ function structureProblem(inv: any, tin: string) {
   if (!(Math.abs(Date.now() - issued) < 72 * 3600_000)) return { errorCode: 'IssueDate', error: 'Issue date is too old' }
 }
 
+const buyerTin = (inv: any): string => {
+  const ids = one(inv, 'AccountingCustomerParty', 'Party')?.PartyIdentification
+  return String(one(ids?.find((p: any) => one(p, 'ID')?.schemeID === 'TIN'), 'ID')?._)
+}
+
 /** Checked later, like the real one: the invoice is in, and turns out invalid. */
 function contentProblem(inv: any) {
   const lines: any[] = inv.InvoiceLine ?? []
@@ -61,17 +80,39 @@ function contentProblem(inv: any) {
     net + tax !== amount(inv, 'LegalMonetaryTotal', 'PayableAmount')
   )
     return { errorCode: 'Totals', error: 'The lines do not add up to the total' }
-  const buyer = one(inv, 'AccountingCustomerParty', 'Party')
-  const tin = buyer?.PartyIdentification?.find((p: any) => one(p, 'ID')?.schemeID === 'TIN')
-  // our own rule, to have a buyer that always fails
-  if (String(one(tin, 'ID')?._).startsWith('X')) return { errorCode: 'BuyerTin', error: 'Buyer TIN does not exist' }
+  // our own rules for the first letter: X does not exist, L loses the reply
+  if (buyerTin(inv).startsWith('X')) return { errorCode: 'BuyerTin', error: 'Buyer TIN does not exist' }
 }
 
-export async function startFakeLhdn(options: FakeOptions) {
+export function createFakeLhdn(options: Omit<FakeOptions, 'port'>) {
   const { validateMs = 1500, cancelWindowMs = 72 * 3600_000, searchDelayMs = 500, tokenSeconds = 3600, clients } = options
   const docs: Doc[] = []
-  const tokens = new Map<string, { client: string; until: number }>()
   const seen = new Map<string, number>()
+  const store: Store = options.store ?? {
+    async add(more, print) {
+      docs.push(...more)
+      seen.set(print, Date.now())
+    },
+    seenAt: async (print) => seen.get(print),
+    of: async (owner) => docs.filter((d) => d.owner === owner),
+    async cancel(uuid) {
+      docs.find((d) => d.uuid === uuid)!.cancelled = true
+    },
+  }
+  // A login is a signed note, so any copy of this server can check it.
+  let tokenKey = options.tokenKey ?? randomBytes(32)
+  const sign = (note: string) => createHmac('sha256', tokenKey).update(note).digest('base64url')
+  const makeToken = (id: string) => {
+    const note = Buffer.from(JSON.stringify([id, Date.now() + tokenSeconds * 1000])).toString('base64url')
+    return `${note}.${sign(note)}`
+  }
+  const readToken = (token: string): string | undefined => {
+    const [note = '', mark = ''] = token.split('.')
+    const [a, b] = [Buffer.from(mark), Buffer.from(sign(note))]
+    if (a.length !== b.length || !timingSafeEqual(a, b)) return undefined
+    const [id, until] = JSON.parse(Buffer.from(note, 'base64url').toString())
+    return until > Date.now() ? id : undefined
+  }
   const faults: Fault[] = []
   const calls = { login: 0, submit: 0, search: 0, status: 0, cancel: 0 }
   let randomFaults: { chance: number } | undefined
@@ -105,16 +146,15 @@ export async function startFakeLhdn(options: FakeOptions) {
     if (req.method === 'POST' && url.pathname === '/connect/token') {
       calls.login++
       const form = new URLSearchParams(body.toString())
-      const client = clients[form.get('client_id') ?? '']
+      const client = clients(form.get('client_id') ?? '')
       if (!client || client.secret !== form.get('client_secret')) return reply(res, 400, { error: 'invalid_client' })
-      const token = randomBytes(24).toString('hex')
-      tokens.set(token, { client: form.get('client_id')!, until: Date.now() + tokenSeconds * 1000 })
-      return reply(res, 200, { access_token: token, token_type: 'Bearer', expires_in: tokenSeconds })
+      return reply(res, 200, { access_token: makeToken(form.get('client_id')!), token_type: 'Bearer', expires_in: tokenSeconds })
     }
 
-    const session = tokens.get(req.headers.authorization?.replace('Bearer ', '') ?? '')
-    if (!session || session.until < Date.now()) return reply(res, 401, failure('Unauthorized', 'Log in again'))
-    const me = session.client
+    const me = readToken(req.headers.authorization?.replace('Bearer ', '') ?? '')
+    const client = me && clients(me)
+    if (!client) return reply(res, 401, failure('Unauthorized', 'Log in again'))
+    const mine = () => store.of(me)
 
     if (req.method === 'POST' && url.pathname.replace(/\/$/, '') === '/api/v1.0/documentsubmissions') {
       calls.submit++
@@ -128,7 +168,7 @@ export async function startFakeLhdn(options: FakeOptions) {
       if (body.length > 5 * 1024 * 1024) return reply(res, 400, failure('MaximumSizeExceeded', 'At most 5 MB'))
 
       const print = `${me}/${createHash('sha256').update(body).digest('hex')}`
-      const before = seen.get(print)
+      const before = await store.seenAt(print)
       if (before && Date.now() - before < 600_000)
         return reply(res, 422, failure('DuplicateSubmission', 'The same was sent before'), {
           'retry-after': String(Math.ceil((before + 600_000 - Date.now()) / 1000)),
@@ -144,6 +184,8 @@ export async function startFakeLhdn(options: FakeOptions) {
       const submissionUid = randomBytes(13).toString('hex').toUpperCase()
       const acceptedDocuments: unknown[] = []
       const rejectedDocuments: unknown[] = []
+      const fresh: Doc[] = []
+      let loseReply = false
       for (const d of list) {
         const raw = Buffer.from(String(d.document), 'base64')
         let inv: any
@@ -155,7 +197,7 @@ export async function startFakeLhdn(options: FakeOptions) {
             ? { errorCode: 'Hash', error: 'documentHash does not match' }
             : raw.length > 300 * 1024
               ? { errorCode: 'MaximumSizeExceeded', error: 'At most 300 KB' }
-              : structureProblem(inv, clients[me]!.tin)
+              : structureProblem(inv, client.tin)
         if (problem) {
           rejectedDocuments.push({ invoiceCodeNumber: d.codeNumber, error: problem })
           continue
@@ -166,16 +208,17 @@ export async function startFakeLhdn(options: FakeOptions) {
           longId: randomBytes(20).toString('hex').toUpperCase(),
           internalId: one(inv, 'ID')._,
           owner: me,
-          issuerTin: clients[me]!.tin,
+          issuerTin: client.tin,
           total: amount(inv, 'LegalMonetaryTotal', 'PayableAmount'),
           receivedAt: Date.now(),
           problem: contentProblem(inv),
         }
-        docs.push(doc)
+        fresh.push(doc)
+        loseReply ||= buyerTin(inv).startsWith('L')
         acceptedDocuments.push({ uuid: doc.uuid, invoiceCodeNumber: doc.internalId })
       }
-      if (acceptedDocuments.length) seen.set(print, Date.now())
-      if (fault === 'error-after-saving') return reply(res, 500, failure('InternalServerError', 'Try later'))
+      if (fresh.length) await store.add(fresh, print)
+      if (fault === 'error-after-saving' || loseReply) return reply(res, 500, failure('InternalServerError', 'Try later'))
       if (fault === 'silence-after-saving') return req.socket.destroy()
       return reply(res, 202, { submissionUid, acceptedDocuments, rejectedDocuments })
     }
@@ -186,9 +229,8 @@ export async function startFakeLhdn(options: FakeOptions) {
       const from = url.searchParams.get('submissionDateFrom')
       const to = url.searchParams.get('submissionDateTo')
       if (!from || !to || /[^A-Za-z0-9 ]/.test(q)) return reply(res, 400, failure('BadArgument', 'Bad search'))
-      const found = docs.filter(
+      const found = (await mine()).filter(
         (d) =>
-          d.owner === me &&
           d.internalId.includes(q) && // free text: INV1 also finds INV10
           d.receivedAt >= Date.parse(from) &&
           d.receivedAt <= Date.parse(to) &&
@@ -200,8 +242,8 @@ export async function startFakeLhdn(options: FakeOptions) {
     const cancelId = /^\/api\/v1\.0\/documents\/state\/(\w+)\/state$/.exec(url.pathname)?.[1]
     if (req.method === 'PUT' && cancelId) {
       calls.cancel++
-      const doc = docs.find((d) => d.uuid === cancelId)
-      if (doc?.owner !== me) return reply(res, 403, failure('Forbidden', 'Not your document'))
+      const doc = (await mine()).find((d) => d.uuid === cancelId)
+      if (!doc) return reply(res, 403, failure('Forbidden', 'Not your document'))
       const fault = faults.shift()
       if (fault === 'error-before-saving') return reply(res, 500, failure('InternalServerError', 'Try later'))
       const want = JSON.parse(body.toString())
@@ -210,7 +252,7 @@ export async function startFakeLhdn(options: FakeOptions) {
       if (statusOf(doc) !== 'Valid') return reply(res, 400, failure('IncorrectState', 'Only a valid invoice can be cancelled'))
       if (Date.now() - doc.receivedAt - validateMs > cancelWindowMs)
         return reply(res, 400, failure('OperationPeriodOver', 'The time to cancel is over'))
-      doc.cancelled = true
+      await store.cancel(doc.uuid)
       if (fault === 'silence-after-saving') return req.socket.destroy()
       return reply(res, 200, { uuid: doc.uuid, status: 'Cancelled' })
     }
@@ -218,9 +260,9 @@ export async function startFakeLhdn(options: FakeOptions) {
     const uid = /^\/api\/v1\.0\/documentsubmissions\/(\w+)$/.exec(url.pathname)?.[1]
     if (req.method === 'GET' && uid) {
       calls.status++
-      const mine = docs.filter((d) => d.owner === me && d.submissionUid === uid)
-      if (!mine.length) return reply(res, 404, failure('NotFound', 'No such submission'))
-      const states = new Set(mine.map(statusOf))
+      const list = (await mine()).filter((d) => d.submissionUid === uid)
+      if (!list.length) return reply(res, 404, failure('NotFound', 'No such submission'))
+      const states = new Set(list.map(statusOf))
       const overallStatus = states.has('Submitted')
         ? 'in progress'
         : states.size > 1
@@ -230,26 +272,36 @@ export async function startFakeLhdn(options: FakeOptions) {
             : 'invalid'
       return reply(res, 200, {
         submissionUid: uid,
-        documentCount: mine.length,
+        documentCount: list.length,
         overallStatus,
-        documentSummary: mine.map(summary),
+        documentSummary: list.map(summary),
       })
     }
     reply(res, 404, failure('NotFound', 'No such page'))
   }
 
-  const server = createServer((req, res) => {
-    handle(req, res).catch(() => (res.headersSent ? res.destroy() : reply(res, 500, failure('InternalServerError', 'Bug'))))
-  })
-  await new Promise<void>((ok) => server.listen(options.port ?? 0, '127.0.0.1', ok))
   return {
-    url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+    handle: (req: IncomingMessage, res: ServerResponse) =>
+      handle(req, res).catch(() => {
+        if (res.headersSent) res.destroy()
+        else reply(res, 500, failure('InternalServerError', 'Bug'))
+      }),
     docs,
     calls,
     /** The next submissions go wrong like this, one fault each. */
     failNext: (...f: Fault[]) => void faults.push(...f),
     failRandomly: (chance: number) => void (randomFaults = chance ? { chance } : undefined),
-    forgetTokens: () => tokens.clear(),
+    forgetTokens: () => void (tokenKey = randomBytes(32)),
+  }
+}
+
+export async function startFakeLhdn({ port = 0, ...options }: FakeOptions) {
+  const fake = createFakeLhdn(options)
+  const server = createServer(fake.handle)
+  await new Promise<void>((ok) => server.listen(port, '127.0.0.1', ok))
+  return {
+    ...fake,
+    url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
     stop: () =>
       new Promise<void>((ok) => {
         server.close(() => ok())

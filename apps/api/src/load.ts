@@ -38,7 +38,7 @@ s.lhdn.failRandomly(0.05)
 const workers = Array.from({ length: WORKERS }, () =>
   new Worker(s.db, new Lhdn(s.lhdn.url), { secretKey: s.secretKey, idleMs: 20, pollMs: 300, retryMs: 300 }).start(),
 )
-const count = async () => Number((await s.owner.query("select count(*) from invoices where status <> 'valid'")).rows[0].count)
+const count = async () => Number((await s.owner.query("select count(*) from kr_invoices where status <> 'valid'")).rows[0].count)
 const limit = Date.now() + 90_000
 // Invoices that lose their reply wait and ask LHDN first, so the last few are slow on purpose.
 // That is why "most" and "all" are measured apart.
