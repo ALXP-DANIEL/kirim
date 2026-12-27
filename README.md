@@ -4,6 +4,8 @@ E-invoicing for small Malaysian businesses. It takes an invoice, sends it to LHD
 
 > **Status: early.** The backend works against a fake LHDN that is included here. It has not been connected to the real MyInvois sandbox yet. All companies in this repo are made up.
 
+![An invoice that LHDN found valid, with its history next to it](docs/invoice.png)
+
 ## Try it
 
 Needs Node 22. PostgreSQL is downloaded by npm, nothing else to install.
