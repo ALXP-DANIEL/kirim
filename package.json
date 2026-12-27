@@ -14,7 +14,8 @@
     "build": "npm run build -w @kirim/web",
     "test": "vitest run",
     "test:screens": "playwright test",
-    "demo": "tsx apps/api/src/demo.ts"
+    "demo": "tsx apps/api/src/demo.ts",
+    "load": "tsx apps/api/src/load.ts"
   },
   "devDependencies": {
     "@playwright/test": "^1.66.1",

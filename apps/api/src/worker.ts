@@ -35,6 +35,7 @@ interface Row {
   lookups: number
   submission_uid: string | null
   lhdn_uuid: string | null
+  cancel_reason: string | null
   supplier: Supplier
   lhdn_client_id: string
   lhdn_secret: string
@@ -46,6 +47,7 @@ class LostLease extends Error {}
  * Takes one invoice at a time and moves it one step:
  *
  *   queued -> submitted -> valid | invalid
+ *   valid -> cancelling -> cancelled
  *
  * The rule that prevents double invoices: sent_at is saved BEFORE sending. If anything goes
  * wrong after that (no reply, a crash), the next try asks LHDN first and only sends again
@@ -133,6 +135,7 @@ export class Worker {
       clientId: inv.lhdn_client_id,
       secret: decrypt(inv.lhdn_secret, this.o.secretKey, job.company_id),
     }
+    if (inv.status === 'cancelling') return this.cancel(job, inv, login)
     if (inv.lhdn_uuid) return this.checkStatus(job, inv, login)
     if (inv.sent_at && inv.lookups < this.o.lookupsBeforeResend) return this.lookUp(job, inv, login)
     return this.send(job, inv, login)
@@ -183,13 +186,29 @@ export class Worker {
     const doc = await this.lhdn.status(login, inv.submission_uid!, inv.lhdn_uuid!)
     await this.save(job, async (tx) => {
       if (doc?.status === 'Valid') {
-        await tx.query('update invoices set long_id = $2 where id = $1', [inv.id, doc.longId])
+        await tx.query('update invoices set long_id = $2, validated_at = coalesce($3, now()) where id = $1', [
+          inv.id,
+          doc.longId,
+          doc.dateTimeValidated,
+        ])
         return this.finish(tx, job, 'valid')
       }
       if (doc?.status === 'Invalid') return this.finish(tx, job, 'invalid', { error: doc.documentStatusReason })
       if (doc?.status === 'Cancelled') return this.finish(tx, job, 'cancelled')
       await tx.query('update jobs set attempts = 0 where invoice_id = $1', [job.invoice_id]) // waiting is not failing
       await this.reschedule(tx, job, this.o.pollMs)
+    })
+  }
+
+  /** Looks first, because an earlier try may have worked without us hearing about it. */
+  private async cancel(job: Job, inv: Row, login: Login) {
+    const now = await this.lhdn.status(login, inv.submission_uid!, inv.lhdn_uuid!)
+    const refused = now?.status === 'Cancelled' ? undefined : await this.lhdn.cancel(login, inv.lhdn_uuid!, inv.cancel_reason!)
+    await this.save(job, async (tx) => {
+      if (!refused) return this.finish(tx, job, 'cancelled')
+      await this.event(tx, job, 'could not cancel', { error: refused })
+      await tx.query('update invoices set cancel_reason = null where id = $1', [inv.id])
+      return this.finish(tx, job, 'valid', { error: refused })
     })
   }
 

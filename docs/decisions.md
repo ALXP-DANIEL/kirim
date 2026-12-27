@@ -25,3 +25,15 @@ We find lost invoices with LHDN's search, and it does not accept special charact
 
 **Where are the secrets?**
 API keys are stored only as a hash. LHDN secrets are encrypted (AES-256-GCM) and tied to their company.
+
+**Who may do what?**
+Staff and API keys can make and see invoices. Only the owner can cancel, manage the team and make keys. Removing a person deletes their logins in the same moment, because the database ties a login to the membership.
+
+**What stops password guessing?**
+Passwords are hashed with scrypt. Five wrong tries lock an email for 15 minutes. A wrong email and a wrong password give the same answer and cost the same work, so nobody can find out who has an account. The weak side: somebody could lock another person out on purpose. A limit per IP address would be the next step.
+
+**How is cancelling kept safe?**
+Same idea as sending. The worker first looks if the invoice is already cancelled, because an earlier try may have worked while its reply got lost.
+
+**Why does the form show the same total as the server?**
+Both run the same function, `totals()` in `apps/api/src/invoice.ts`. The server still calculates it again and never trusts the browser.

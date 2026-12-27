@@ -12,6 +12,7 @@ export interface LhdnDoc {
   internalId: string
   status: 'Submitted' | 'Valid' | 'Invalid' | 'Cancelled'
   documentStatusReason: string | null
+  dateTimeValidated: string | null
 }
 
 /**
@@ -144,6 +145,19 @@ export class Lhdn {
   async status(l: Login, submissionUid: string, uuid: string): Promise<LhdnDoc | undefined> {
     const b = await this.json(l, `/api/v1.0/documentsubmissions/${encodeURIComponent(submissionUid)}?pageSize=100`)
     return (b.documentSummary as LhdnDoc[]).find((d) => d.uuid === uuid)
+  }
+
+  /** undefined when it worked, otherwise why LHDN says no. Throws when there is no clear answer. */
+  async cancel(l: Login, uuid: string, reason: string): Promise<string | undefined> {
+    const res = await this.call(l, `/api/v1.0/documents/state/${encodeURIComponent(uuid)}/state`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ status: 'cancelled', reason }),
+    })
+    const body: any = await res.json().catch(() => undefined)
+    if (res.ok && !body?.error) return undefined
+    if (res.ok || res.status === 400 || res.status === 403) return body?.error?.error ?? `HTTP ${res.status}`
+    throw new LhdnError(res.status, `LHDN answered ${res.status}`, retryAfter(res))
   }
 
   private async json(l: Login, path: string): Promise<any> {

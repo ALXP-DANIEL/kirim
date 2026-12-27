@@ -20,12 +20,15 @@ interface Doc {
   total: number
   receivedAt: number
   problem?: { errorCode: string; error: string }
+  cancelled?: boolean
 }
 
 export interface FakeOptions {
   port?: number
   /** how long checking takes, and how long until search can find a new invoice */
   validateMs?: number
+  /** the real one gives 72 hours */
+  cancelWindowMs?: number
   searchDelayMs?: number
   tokenSeconds?: number
   clients: Record<string, { secret: string; tin: string }>
@@ -65,12 +68,12 @@ function contentProblem(inv: any) {
 }
 
 export async function startFakeLhdn(options: FakeOptions) {
-  const { validateMs = 1500, searchDelayMs = 500, tokenSeconds = 3600, clients } = options
+  const { validateMs = 1500, cancelWindowMs = 72 * 3600_000, searchDelayMs = 500, tokenSeconds = 3600, clients } = options
   const docs: Doc[] = []
   const tokens = new Map<string, { client: string; until: number }>()
   const seen = new Map<string, number>()
   const faults: Fault[] = []
-  const calls = { login: 0, submit: 0, search: 0, status: 0 }
+  const calls = { login: 0, submit: 0, search: 0, status: 0, cancel: 0 }
   let randomFaults: { chance: number } | undefined
 
   const reply = (res: ServerResponse, status: number, body: unknown, headers = {}) =>
@@ -81,7 +84,7 @@ export async function startFakeLhdn(options: FakeOptions) {
     return Buffer.concat(parts)
   }
   const statusOf = (d: Doc) =>
-    Date.now() - d.receivedAt < validateMs ? 'Submitted' : d.problem ? 'Invalid' : 'Valid'
+    Date.now() - d.receivedAt < validateMs ? 'Submitted' : d.problem ? 'Invalid' : d.cancelled ? 'Cancelled' : 'Valid'
   const summary = (d: Doc) => ({
     uuid: d.uuid,
     submissionUid: d.submissionUid,
@@ -89,6 +92,7 @@ export async function startFakeLhdn(options: FakeOptions) {
     internalId: d.internalId,
     issuerTin: d.issuerTin,
     dateTimeReceived: new Date(d.receivedAt).toISOString(),
+    dateTimeValidated: statusOf(d) === 'Submitted' ? null : new Date(d.receivedAt + validateMs).toISOString(),
     totalPayableAmount: d.total / 100,
     status: statusOf(d),
     documentStatusReason: statusOf(d) === 'Invalid' ? d.problem!.error : null,
@@ -191,6 +195,24 @@ export async function startFakeLhdn(options: FakeOptions) {
           Date.now() - d.receivedAt >= searchDelayMs,
       )
       return reply(res, 200, { result: found.map(summary), metadata: { totalPages: 1, totalCount: found.length } })
+    }
+
+    const cancelId = /^\/api\/v1\.0\/documents\/state\/(\w+)\/state$/.exec(url.pathname)?.[1]
+    if (req.method === 'PUT' && cancelId) {
+      calls.cancel++
+      const doc = docs.find((d) => d.uuid === cancelId)
+      if (doc?.owner !== me) return reply(res, 403, failure('Forbidden', 'Not your document'))
+      const fault = faults.shift()
+      if (fault === 'error-before-saving') return reply(res, 500, failure('InternalServerError', 'Try later'))
+      const want = JSON.parse(body.toString())
+      if (want.status !== 'cancelled' || !want.reason || want.reason.length > 300)
+        return reply(res, 400, failure('BadArgument', 'Give a reason of at most 300 characters'))
+      if (statusOf(doc) !== 'Valid') return reply(res, 400, failure('IncorrectState', 'Only a valid invoice can be cancelled'))
+      if (Date.now() - doc.receivedAt - validateMs > cancelWindowMs)
+        return reply(res, 400, failure('OperationPeriodOver', 'The time to cancel is over'))
+      doc.cancelled = true
+      if (fault === 'silence-after-saving') return req.socket.destroy()
+      return reply(res, 200, { uuid: doc.uuid, status: 'Cancelled' })
     }
 
     const uid = /^\/api\/v1\.0\/documentsubmissions\/(\w+)$/.exec(url.pathname)?.[1]

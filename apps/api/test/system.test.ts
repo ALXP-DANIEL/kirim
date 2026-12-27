@@ -183,6 +183,40 @@ describe('companies stay apart', () => {
   })
 })
 
+describe('cancelling', () => {
+  let owner: string
+  beforeAll(async () => {
+    owner = (await call('/login', { key: '', body: { email: 'aina@contoh.test', password: DEMO_PASSWORD } })).body.token
+  })
+  const cancel = (id: string, key = owner) => call(`/invoices/${id}/cancel`, { key, body: { reason: 'Wrong buyer' } })
+  const valid = async () => {
+    const inv = await create()
+    run()
+    return until(inv.id, 'valid')
+  }
+
+  it('works once, for the owner', async () => {
+    const inv = await valid()
+    expect((await cancel(inv.id, s.a.apiKey)).status).toBe(403)
+    expect((await cancel(inv.id)).status).toBe(202)
+    await until(inv.id, 'cancelled')
+    expect(atLhdn(inv.number)[0]!.cancelled).toBe(true)
+    expect((await cancel(inv.id)).status).toBe(409)
+  })
+  it('notices that it worked when the reply is lost', async () => {
+    const inv = await valid()
+    s.lhdn.failNext('silence-after-saving')
+    await cancel(inv.id)
+    const done = await until(inv.id, 'cancelled')
+    expect(done.history.map((h: any) => h.what)).not.toContain('could not cancel')
+  })
+  it('is too late after 72 hours', async () => {
+    const inv = await valid()
+    await s.owner.query("update invoices set validated_at = now() - interval '73 hours' where id = $1", [inv.id])
+    expect((await cancel(inv.id)).status).toBe(409)
+  })
+})
+
 describe('people', () => {
   const login = async (email: string, password = DEMO_PASSWORD) => call('/login', { key: '', body: { email, password } })
   const session = async (email: string) => (await login(email)).body.token as string

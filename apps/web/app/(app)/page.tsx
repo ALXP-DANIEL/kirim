@@ -5,7 +5,7 @@ import { day, rm, status, TONE } from '@/lib/words'
 
 const FILTERS = [
   ['', 'All'],
-  ['queued,submitted', 'On the way'],
+  ['queued,submitted,cancelling', 'On the way'],
   ['valid', 'Valid'],
   ['invalid,rejected,needs_attention', 'Problems'],
 ] as const

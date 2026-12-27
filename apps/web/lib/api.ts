@@ -55,6 +55,8 @@ export interface Invoice {
   lhdnUuid: string | null
   problem: { error?: string } | null
   createdAt: string
+  cancelUntil: string | null
+  cancelReason: string | null
 }
 export type InvoiceDetail = Invoice & { buyer: Buyer; lines: Line[]; history: Event[] }
 export interface Event {

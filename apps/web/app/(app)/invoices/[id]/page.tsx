@@ -5,8 +5,8 @@ import { cache } from 'react'
 import { totals } from '@kirim/api/invoice'
 import { formatSen, parseDecimal } from '@kirim/api/money'
 import { AutoRefresh } from '@/components/auto-refresh'
-import { PrintButton, RetryButton } from '@/components/buttons'
-import { api, ApiError, type InvoiceDetail } from '@/lib/api'
+import { CancelInvoice, PrintButton, RetryButton } from '@/components/buttons'
+import { api, ApiError, type InvoiceDetail, type Me } from '@/lib/api'
 import { day, EVENTS, rm, STATES, status, time, TONE } from '@/lib/words'
 
 const load = cache(async (id: string) => {
@@ -22,9 +22,9 @@ export async function generateMetadata({ params }: PageProps<'/invoices/[id]'>):
 }
 
 export default async function Page({ params }: PageProps<'/invoices/[id]'>) {
-  const inv = await load((await params).id)
+  const [inv, me] = await Promise.all([load((await params).id), api<Me>('/me')])
   const s = status(inv.status)
-  const waiting = inv.status === 'queued' || inv.status === 'submitted'
+  const waiting = ['queued', 'submitted', 'cancelling'].includes(inv.status)
   const each = totals(inv.lines).lines
   const a = inv.buyer.address
   return (
@@ -49,7 +49,8 @@ export default async function Page({ params }: PageProps<'/invoices/[id]'>) {
             <div className="mt-6 border-t-2 border-bad pt-3">
               <p className="font-semibold text-bad">What is wrong</p>
               <p>{inv.problem.error}</p>
-              {inv.status === 'needs_attention' ? <RetryButton id={inv.id} /> : <p className="mt-1 text-sm text-soft">LHDN will not count this invoice. Make a new one with the mistake fixed.</p>}
+              {inv.status === 'needs_attention' && <RetryButton id={inv.id} />}
+              {['invalid', 'rejected'].includes(inv.status) && <p className="mt-1 text-sm text-soft">LHDN will not count this invoice. Make a new one with the mistake fixed.</p>}
             </div>
           )}
           <div className="mt-6 text-sm">
@@ -58,17 +59,20 @@ export default async function Page({ params }: PageProps<'/invoices/[id]'>) {
             <p>{a.line}, {a.postcode} {a.city}, {STATES.find(([c]) => c === a.state)?.[1]}</p>
             <p className="text-soft">TIN {inv.buyer.tin}, {inv.buyer.idType} {inv.buyer.idValue}</p>
           </div>
-          <div className="mt-6 overflow-x-auto">
-            <table className="w-full min-w-[26rem] text-sm tabular-nums">
+          <div className="mt-6">
+            <table className="w-full text-sm tabular-nums">
               <thead className="border-b border-rule text-left text-soft">
-                <tr><th className="py-2 font-medium">Item</th><th className="px-3 text-right font-medium">Quantity</th><th className="px-3 text-right font-medium">Price</th><th className="px-3 text-right font-medium">Tax</th><th className="text-right font-medium">Amount</th></tr>
+                <tr><th className="py-2 font-medium">Item</th><th className="hidden px-3 text-right font-medium sm:table-cell">Quantity</th><th className="hidden px-3 text-right font-medium sm:table-cell">Price</th><th className="px-3 text-right font-medium">Tax</th><th className="text-right font-medium">Amount</th></tr>
               </thead>
               <tbody className="divide-y divide-rule">
                 {inv.lines.map((l, i) => (
                   <tr key={i}>
-                    <td className="py-2">{l.description}</td>
-                    <td className="px-3 text-right">{l.quantity}</td>
-                    <td className="px-3 text-right">{rm(formatSen(parseDecimal(l.unitPrice, 2)))}</td>
+                    <td className="py-2 break-words">
+                      {l.description}
+                      <span className="block text-soft sm:hidden">{l.quantity} × {rm(formatSen(parseDecimal(l.unitPrice, 2)))}</span>
+                    </td>
+                    <td className="hidden px-3 text-right sm:table-cell">{l.quantity}</td>
+                    <td className="hidden px-3 text-right sm:table-cell">{rm(formatSen(parseDecimal(l.unitPrice, 2)))}</td>
                     <td className="px-3 text-right">{l.taxPercent ? `${l.taxPercent}%` : '–'}</td>
                     <td className="text-right">{rm(formatSen(each[i]!.net))}</td>
                   </tr>
@@ -97,6 +101,9 @@ export default async function Page({ params }: PageProps<'/invoices/[id]'>) {
               </li>
             ))}
           </ol>
+          {inv.cancelUntil && me.role === 'owner' && new Date(inv.cancelUntil) > new Date() && (
+            <CancelInvoice id={inv.id} until={`${day(inv.cancelUntil)}, ${time(inv.cancelUntil).slice(0, 5)}`} />
+          )}
         </section>
       </div>
     </>

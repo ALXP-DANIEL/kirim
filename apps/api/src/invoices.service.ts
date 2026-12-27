@@ -4,7 +4,7 @@ import { type Buyer, type NewInvoice, totals } from './invoice.ts'
 import { formatSen } from './money.ts'
 import { sha256 } from './secrets.ts'
 
-const FIELDS = `id, number, status, net_sen, tax_sen, total_sen, lhdn_uuid, long_id, problem, created_at, body->'buyer'->>'name' as buyer_name`
+const FIELDS = `id, number, status, net_sen, tax_sen, total_sen, lhdn_uuid, long_id, problem, created_at, validated_at, cancel_reason, body->'buyer'->>'name' as buyer_name`
 const view = (r: any) => ({
   id: r.id as string,
   number: r.number as string,
@@ -16,6 +16,9 @@ const view = (r: any) => ({
   longId: r.long_id as string | null,
   problem: r.problem as unknown,
   createdAt: r.created_at as Date,
+  /** LHDN stops taking cancellations 72 hours after it found the invoice valid */
+  cancelUntil: r.status === 'valid' && r.validated_at ? new Date(r.validated_at.getTime() + 72 * 3600_000) : null,
+  cancelReason: r.cancel_reason as string | null,
   buyerName: (r.buyer_name ?? r.body?.buyer?.name) as string,
 })
 
@@ -84,7 +87,7 @@ export class InvoicesService {
       const { rows } = await tx.query(
         `select count(*) filter (where status = 'valid')::int as valid,
                 coalesce(sum(total_sen) filter (where status = 'valid'), 0) as valid_sen,
-                count(*) filter (where status in ('queued', 'submitted'))::int as waiting,
+                count(*) filter (where status in ('queued', 'submitted', 'cancelling'))::int as waiting,
                 count(*) filter (where status in ('invalid', 'rejected', 'needs_attention'))::int as problems
          from invoices
          where created_at >= date_trunc('month', now() at time zone 'Asia/Kuala_Lumpur') at time zone 'Asia/Kuala_Lumpur'`,
@@ -121,12 +124,28 @@ export class InvoicesService {
   retry(companyId: string, id: string, who: string) {
     return this.db.asCompany(companyId, async (tx) => {
       const { rowCount } = await tx.query(
-        `update invoices set problem = null, status = case when lhdn_uuid is null then 'queued' else 'submitted' end
+        `update invoices set problem = null, status = case when cancel_reason is not null then 'cancelling' when lhdn_uuid is null then 'queued' else 'submitted' end
          where id = $1 and status = 'needs_attention'`,
         [id],
       )
       if (!rowCount) throw new ConflictException('Only an invoice that needs attention can be tried again')
       await tx.query("insert into invoice_events (company_id, invoice_id, what, who) values ($1, $2, 'retry asked', $3)", [companyId, id, who])
+      await tx.query('insert into jobs (company_id, invoice_id) values ($1, $2)', [companyId, id])
+    })
+  }
+
+  cancel(companyId: string, id: string, reason: string, who: string) {
+    return this.db.asCompany(companyId, async (tx) => {
+      const { rowCount } = await tx.query(
+        `update invoices set status = 'cancelling', cancel_reason = $2, problem = null
+         where id = $1 and status = 'valid' and validated_at > now() - interval '72 hours'`,
+        [id, reason],
+      )
+      if (!rowCount) throw new ConflictException('Only a valid invoice can be cancelled, within 72 hours')
+      await tx.query(
+        "insert into invoice_events (company_id, invoice_id, what, who, detail) values ($1, $2, 'cancel asked', $3, $4)",
+        [companyId, id, who, JSON.stringify({ why: reason })],
+      )
       await tx.query('insert into jobs (company_id, invoice_id) values ($1, $2)', [companyId, id])
     })
   }

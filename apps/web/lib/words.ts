@@ -7,6 +7,7 @@ export const STATUS: Record<string, { label: string; tone: Tone }> = {
   invalid: { label: 'Invalid', tone: 'bad' },
   rejected: { label: 'Not accepted', tone: 'bad' },
   needs_attention: { label: 'Needs you', tone: 'bad' },
+  cancelling: { label: 'Cancelling', tone: 'wait' },
   cancelled: { label: 'Cancelled', tone: 'soft' },
 }
 export const status = (s: string) => STATUS[s] ?? { label: s, tone: 'soft' as const }
@@ -24,6 +25,8 @@ export const EVENTS: Record<string, string> = {
   rejected: 'LHDN did not accept it',
   needs_attention: 'Stopped trying',
   'retry asked': 'Asked to try again',
+  'cancel asked': 'Cancel asked',
+  'could not cancel': 'LHDN did not cancel it',
   cancelled: 'Cancelled',
 }
 

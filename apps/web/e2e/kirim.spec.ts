@@ -58,10 +58,19 @@ test('makes an invoice and watches LHDN accept it', async ({ page }) => {
   await expect(page).toHaveURL(/invoices\/[\da-f-]{36}/)
   await expect(page.getByRole('status')).toHaveText('Valid', { timeout: 20_000 }) // without reloading
   await expect(page.getByText('Created by Aina')).toBeVisible()
+  await expect(page.getByRole('cell', { name: '40.50' })).toBeInViewport({ ratio: 1 })
   await expect(page.getByText('RM 52.93')).toBeVisible()
   await fits(page)
   await page.waitForTimeout(500)
   await shot(page, 'invoice')
+
+  await page.getByRole('button', { name: 'Cancel this invoice' }).click()
+  await page.getByLabel(/^Why/).fill('Wrong amount')
+  await page.getByRole('button', { name: 'Yes, cancel it' }).click()
+  await expect(page.getByRole('status')).toHaveText('Cancelled', { timeout: 10_000 })
+  await fits(page)
+  await page.waitForTimeout(500)
+  await shot(page, 'cancelled')
   expect(errors).toEqual([])
 })
 

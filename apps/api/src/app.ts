@@ -60,7 +60,7 @@ function check<T extends z.ZodType>(schema: T, value: unknown): z.output<T> {
   })
 }
 
-const STATUSES = ['queued', 'submitted', 'valid', 'invalid', 'cancelled', 'rejected', 'needs_attention']
+const STATUSES = ['queued', 'submitted', 'valid', 'cancelling', 'invalid', 'cancelled', 'rejected', 'needs_attention']
 const ListQuery = z.object({
   status: z
     .string()
@@ -75,6 +75,7 @@ const NewStaff = z.object({
   name: z.string().trim().min(1).max(100),
   password: z.string().min(10, 'at least 10 characters').max(200),
 })
+const Cancel = z.object({ reason: z.string().trim().min(3).max(300) })
 const NewKey = z.object({ label: z.string().trim().min(1).max(50) })
 
 @Controller()
@@ -138,6 +139,13 @@ class InvoicesController {
   @HttpCode(202)
   retry(@Me() me: Caller, @Param('id', ParseUUIDPipe) id: string) {
     return this.invoices.retry(me.companyId, id, me.name)
+  }
+
+  @Post(':id/cancel')
+  @HttpCode(202)
+  @OwnerOnly()
+  cancel(@Me() me: Caller, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown) {
+    return this.invoices.cancel(me.companyId, id, check(Cancel, body).reason, me.name)
   }
 }
 

@@ -58,6 +58,8 @@ async function act(work: () => Promise<string | void>): Promise<Result> {
   }
 }
 export const retry = async (id: string): Promise<Result> => act(() => api(`/invoices/${encodeURIComponent(id)}/retry`, { method: 'POST' }))
+export const cancelInvoice = async (id: string, reason: string): Promise<Result> =>
+  act(() => api(`/invoices/${encodeURIComponent(id)}/cancel`, { body: { reason } }))
 export const addStaff = async (_: Result, f: FormData): Promise<Result> =>
   act(async () => {
     await api('/company/team', { body: { name: f.get('name'), email: f.get('email'), password: f.get('password') } })
