@@ -1,0 +1,51 @@
+{
+  "slug": "kirim",
+  "title": "Kirim",
+  "type": "Full-Stack Web App",
+  "category": "E-Invoicing",
+  "summary": "E-invoicing for small Malaysian businesses, built to avoid double invoices when a reply from LHDN gets lost.",
+  "overview": "Kirim takes an invoice, sends it to LHDN's MyInvois and follows it until it is valid. The hard part is a reply that gets lost: LHDN may have saved the invoice, or not. Kirim records that it is about to send before it sends, asks LHDN first after any unclear answer, and only then decides to send again. PostgreSQL holds both the invoices and the queue, and keeps companies apart with row level security. It runs against a simulated LHDN that follows the public API documentation and can fail on purpose. It is not connected to the real MyInvois yet.",
+  "year": "2026",
+  "spotlight": true,
+  "thumbnail": "./metadata/picture/cover-thumbnail.jpeg",
+  "spotlightImage": "./metadata/picture/cover-spotlight.jpeg",
+  "techStack": [
+    "Next.js 16",
+    "React 19",
+    "NestJS",
+    "PostgreSQL",
+    "TypeScript",
+    "Tailwind CSS 4",
+    "Playwright",
+    "Vitest"
+  ],
+  "highlights": [
+    "Queue in PostgreSQL that looks an invoice up before sending it again, so a lost reply or a crash does not lead to a double.",
+    "Load test: 2,000 invoices with the simulated LHDN failing 5% of the time, none lost and none doubled.",
+    "Companies kept apart by the database itself with row level security, plus owner and staff roles.",
+    "Tested in a real browser at desktop and phone size, on every push."
+  ],
+  "previewImages": [
+    {
+      "src": "./metadata/picture/preview-1.jpeg",
+      "title": "Invoice",
+      "caption": "A valid invoice with its full history, updated without reloading.",
+      "alt": "An invoice stamped valid, next to a list of what happened to it"
+    },
+    {
+      "src": "./metadata/picture/preview-2.jpeg",
+      "title": "New invoice",
+      "caption": "The form and the server calculate the total with the same code.",
+      "alt": "A form with buyer details, two invoice lines and a total"
+    },
+    {
+      "src": "./metadata/picture/preview-3.jpeg",
+      "title": "Phone",
+      "caption": "The same invoice on a phone.",
+      "alt": "The invoice page on a phone-sized screen"
+    }
+  ],
+  "actions": {
+    "github": "https://github.com/ALXP-DANIEL/kirim"
+  }
+}
