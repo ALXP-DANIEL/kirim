@@ -1,6 +1,6 @@
 # Kirim
 
-E-invoicing for small Malaysian businesses. It takes an invoice, sends it to LHDN's MyInvois and follows it until it is valid, without ever sending it twice.
+E-invoicing for small Malaysian businesses. It takes an invoice, sends it to LHDN's MyInvois and follows it until it is valid. It is built to avoid double invoices, even when a reply gets lost.
 
 > **Status: early.** The backend works against a fake LHDN that is included here. It has not been connected to the real MyInvois sandbox yet. All companies in this repo are made up.
 
