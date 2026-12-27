@@ -1,0 +1,92 @@
+import { ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common'
+import { Db } from './db.ts'
+import { totals, type NewInvoice } from './invoice.ts'
+import { formatSen } from './money.ts'
+import { sha256 } from './secrets.ts'
+
+const FIELDS = 'id, number, status, net_sen, tax_sen, total_sen, lhdn_uuid, long_id, problem, created_at'
+const view = (r: any) => ({
+  id: r.id as string,
+  number: r.number as string,
+  status: r.status as string,
+  net: formatSen(BigInt(r.net_sen)),
+  tax: formatSen(BigInt(r.tax_sen)),
+  total: formatSen(BigInt(r.total_sen)),
+  lhdnUuid: r.lhdn_uuid as string | null,
+  longId: r.long_id as string | null,
+  problem: r.problem as unknown,
+  createdAt: r.created_at as Date,
+})
+
+@Injectable()
+export class InvoicesService {
+  constructor(@Inject(Db) private readonly db: Db) {}
+
+  /** Saves the invoice and its job together. The same key twice gives the same invoice back. */
+  create(companyId: string, key: string, input: NewInvoice) {
+    const hash = sha256(JSON.stringify(input))
+    const sum = totals(input.lines)
+    return this.db.asCompany(companyId, async (tx) => {
+      // This also makes requests of one company wait for each other, so numbers have no gaps.
+      const c = await tx.query('update companies set next_number = next_number + 1 where id = $1 returning next_number', [
+        companyId,
+      ])
+      const old = await tx.query(
+        `select k.request_hash, i.* from idempotency_keys k join invoices i on i.id = k.invoice_id where k.key = $1`,
+        [key],
+      )
+      if (old.rows[0]) {
+        if (!hash.equals(old.rows[0].request_hash))
+          throw new ConflictException('This Idempotency-Key was used for a different invoice')
+        await tx.query('update companies set next_number = next_number - 1 where id = $1', [companyId])
+        return view(old.rows[0])
+      }
+      const n = c.rows[0].next_number - 1
+      const number = `INV${new Date().getFullYear()}${String(n).padStart(6, '0')}`
+      const { rows } = await tx.query(
+        `insert into invoices (company_id, number, body, net_sen, tax_sen, total_sen)
+         values ($1, $2, $3, $4, $5, $6) returning ${FIELDS}`,
+        [companyId, number, JSON.stringify(input), sum.net, sum.tax, sum.total],
+      )
+      const id = rows[0].id
+      await tx.query('insert into idempotency_keys (company_id, key, request_hash, invoice_id) values ($1, $2, $3, $4)', [
+        companyId,
+        key,
+        hash,
+        id,
+      ])
+      await tx.query("insert into invoice_events (company_id, invoice_id, what) values ($1, $2, 'created')", [companyId, id])
+      await tx.query('insert into jobs (company_id, invoice_id) values ($1, $2)', [companyId, id])
+      return view(rows[0])
+    })
+  }
+
+  list(companyId: string) {
+    return this.db.asCompany(companyId, async (tx) =>
+      (await tx.query(`select ${FIELDS} from invoices order by created_at desc, id limit 100`)).rows.map(view),
+    )
+  }
+
+  get(companyId: string, id: string) {
+    return this.db.asCompany(companyId, async (tx) => {
+      const { rows } = await tx.query(`select ${FIELDS}, body from invoices where id = $1`, [id])
+      if (!rows[0]) throw new NotFoundException('No such invoice')
+      const events = await tx.query('select what, detail, at from invoice_events where invoice_id = $1 order by id', [id])
+      return { ...view(rows[0]), ...(rows[0].body as NewInvoice), history: events.rows }
+    })
+  }
+
+  /** For an invoice that gave up. It goes on where it stopped, so it still asks LHDN before sending. */
+  retry(companyId: string, id: string) {
+    return this.db.asCompany(companyId, async (tx) => {
+      const { rowCount } = await tx.query(
+        `update invoices set problem = null, status = case when lhdn_uuid is null then 'queued' else 'submitted' end
+         where id = $1 and status = 'needs_attention'`,
+        [id],
+      )
+      if (!rowCount) throw new ConflictException('Only an invoice that needs attention can be tried again')
+      await tx.query("insert into invoice_events (company_id, invoice_id, what) values ($1, $2, 'retry asked')", [companyId, id])
+      await tx.query('insert into jobs (company_id, invoice_id) values ($1, $2)', [companyId, id])
+    })
+  }
+}
